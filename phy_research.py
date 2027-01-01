@@ -589,7 +589,7 @@ class NasaExoplanetArchive:
                                        for variable in ("P", "a", "M")},
             "uncertainties_used_in_fit": False,
             "limitations": [
-                "Catalogued parameters are not raw observations; uncertainties are not used by this engine.",
+                "Catalogued parameters are not raw observations; uncertainties are not used in fitting or candidate acceptance.",
                 "The single-system mass approximation neglects the planet mass.",
                 "Semi-major axes may be derived from period and stellar mass using Kepler's law; this catalog cannot independently validate that relationship.",
                 "Archive catalog updates can change row counts and fit results.",
@@ -669,6 +669,79 @@ def _column_snapshot(dataset, units=None, limit=10000):
 
     return {"columns": {name: clean(values) for name, values in columns.items()},
             "units": dict(units or {})}
+
+
+def _restore_snapshot(snapshot):
+    restored = {}
+    for name, values in snapshot.get("columns", {}).items():
+        if isinstance(values, list) and all(
+            value is None or isinstance(value, (int, float, bool)) for value in values
+        ):
+            restored[name] = np.asarray(
+                [np.nan if value is None else float(value) for value in values], dtype=float
+            )
+        else:
+            restored[name] = np.asarray(values)
+    return restored
+
+
+def _measurement_uncertainty_diagnostic(dataset, source_info):
+    reported = (source_info or {}).get("reported_uncertainties")
+    if not reported:
+        return {"status": "unavailable", "reason": "No per-observation uncertainty metadata was supplied.",
+                "used_for_fit_or_acceptance": False}
+    try:
+        p, a, mass = (np.asarray(dataset[key], float) for key in ("P", "a", "M"))
+        errors = {
+            key: [
+                (float(item["upper"]) + float(item["lower"])) / 2
+                if item.get("upper") is not None and item.get("lower") is not None else np.nan
+                for item in reported[key]
+            ]
+            for key in ("P", "a", "M")
+        }
+        sp, sa, sm = (np.asarray(errors[key], float) for key in ("P", "a", "M"))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {"status": "unavailable", "reason": "Uncertainty columns are missing or malformed.",
+                "used_for_fit_or_acceptance": False}
+    lengths = {len(x) for x in (p, a, mass, sp, sa, sm)}
+    if len(lengths) != 1:
+        return {"status": "unavailable", "reason": "Uncertainty metadata does not align with catalog rows.",
+                "used_for_fit_or_acceptance": False}
+    valid = (np.isfinite(p) & np.isfinite(a) & np.isfinite(mass)
+             & np.isfinite(sp) & np.isfinite(sa) & np.isfinite(sm)
+             & (p > 0) & (a > 0) & (mass > 0) & (sp >= 0) & (sa >= 0) & (sm >= 0))
+    if valid.sum() < 3:
+        return {"status": "unavailable",
+                "reason": "Fewer than three rows have complete nonnegative uncertainty estimates.",
+                "rows_with_uncertainties": int(valid.sum()), "used_for_fit_or_acceptance": False}
+    predicted = 365.2568983 * a[valid] ** 1.5 / np.sqrt(mass[valid])
+    residual = np.log(p[valid] / predicted)
+    fractional_sigma = np.sqrt(
+        (sp[valid] / p[valid]) ** 2
+        + (1.5 * sa[valid] / a[valid]) ** 2
+        + (0.5 * sm[valid] / mass[valid]) ** 2
+    )
+    usable = fractional_sigma > 0
+    if usable.sum() < 3:
+        return {"status": "unavailable", "reason": "Uncertainty estimates are zero or degenerate.",
+                "rows_with_uncertainties": int(usable.sum()), "used_for_fit_or_acceptance": False}
+    standardized = np.abs(residual[usable]) / fractional_sigma[usable]
+    return {
+        "status": "diagnostic_only",
+        "method": "first-order log-space propagation using the mean of upper/lower errors",
+        "rows_with_uncertainties": int(usable.sum()),
+        "median_absolute_standardized_residual": float(np.median(standardized)),
+        "fraction_within_one_sigma": float(np.mean(standardized <= 1)),
+        "fraction_within_two_sigma": float(np.mean(standardized <= 2)),
+        "used_for_fit_or_acceptance": False,
+        "limitations": [
+            "Assumes independent input errors and linearized propagation.",
+            "Averages the reported asymmetric upper/lower errors.",
+            "Does not account for catalog parameter covariances or model-derived semi-major axes.",
+            "This is not independent validation or a calibrated goodness-of-fit probability.",
+        ],
+    }
 
 
 def _candidate_classification(entry, threshold):
@@ -850,7 +923,9 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
                     "A traceable dataset with measurement units, experimental conditions, and independent observations."
                 ],
             },
-            "hypotheses": [], "validation": {"status": "not_run"},
+            "hypotheses": [],
+            "validation": {"status": "not_run",
+                           "measurement_uncertainty": {"status": "not_run"}},
             "experiment_plan": {"status": "blocked",
                                 "reason": "A candidate model and empirical ranges are required.",
                                 "performed": False},
@@ -867,15 +942,19 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
         return report
 
     known = []
+    known_claims = []
     nasa_data = bool(source_info and source_info.get("source_type") == "nasa_exoplanet_archive")
-    if nasa_data and any(r["id"] == "kepler-third-law" for r in references):
+    kepler_claim = next((r for r in references if r["id"] == "kepler-third-law"), None)
+    if nasa_data and kepler_claim:
         # The archive's period, semi-major axis, and stellar mass are reported in
         # days, AU, and solar masses. Compare only the explicitly documented
         # negligible-planet-mass approximation in those units.
-        known.append(engine.Relation(
+        relation = engine.Relation(
             engine.Feature.mono({"P": 1}),
             [(365.2568983, engine.Feature.mono({"a": 1.5, "M": -0.5}))],
-        ))
+        )
+        known.append(relation)
+        known_claims.append((kepler_claim, relation))
     elif units:
         variables = set(units)
         for record in references:
@@ -886,6 +965,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             expected_units = {k: v["unit"] for k, v in record["variables"].items()}
             if symbols <= variables and all(units.get(k) == expected_units[k] for k in symbols):
                 known.append(relation)
+                known_claims.append((record, relation))
     dims = {}
     if nasa_data:
         dims = {"P": (0, 0, 1), "a": (0, 1, 0), "M": (1, 0, 0)}
@@ -911,6 +991,36 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
         domain=field, commit=True, accept_err=accept_err,
     )
     digest, digest_scope = _dataset_digest(result, dataset)
+    data_variables = set(result.bundle.variables)
+    catalog_models = []
+    for claim, relation in known_claims:
+        if not relation.variables() <= data_variables:
+            continue
+        stats = engine.evaluate_relation(relation, result.bundle)
+        dimensions = engine.dim_status(relation, result.bundle)
+        if dimensions.startswith("INCONSISTENT"):
+            classification = "rejected_dimensional_inconsistency"
+        elif not engine.accept(stats, result.engine.cfg):
+            classification = "rejected_development_validation"
+        elif stats["test"] > accept_err:
+            classification = "rejected_final_holdout"
+        else:
+            classification = "known_relationship_supported_on_dataset"
+        catalog_models.append({
+            "id": claim["id"], "title": claim["title"], "equation": claim["equation"],
+            "relation": relation.text(), "target": relation.lhs_var(),
+            "classification": classification,
+            "source": claim["source"],
+            "train_error": float(stats["train"]), "validation_error": float(stats["val"]),
+            "held_out_error": float(stats["test"]),
+            "worst_validation_experiment_error": float(stats["max_exp"]),
+            "dimensions": dimensions,
+            "validation_strategy": result.bundle.validation_strategy,
+            "independent_dataset_validation": not nasa_data,
+        })
+    uncertainty_diagnostic = _measurement_uncertainty_diagnostic(
+        dataset, source_info if nasa_data else None
+    )
     hypotheses = [_hypothesis_dict(e, accept_err) for e in result.entries]
     for i, h in enumerate(hypotheses):
         h["validation"]["strategy"] = result.bundle.validation_strategy
@@ -931,6 +1041,21 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             h["limitations"].append(
                 "NASA catalog consistency is not independent experimental validation; semi-major-axis values may use Kepler's law."
             )
+        matched = []
+        if h["known_law_match"]:
+            if nasa_data and any(r["id"] == "kepler-third-law" for r in references):
+                matched = [r for r in references if r["id"] == "kepler-third-law"]
+            else:
+                for claim in references:
+                    relation = repo.relation_for(claim)
+                    if relation is not None and engine.terms_match(
+                        result.entries[i].rel.terms(), relation.terms()
+                    ):
+                        matched.append(claim)
+        h["known_law_matches"] = [
+            {"id": claim["id"], "title": claim["title"], "source": claim["source"]}
+            for claim in matched
+        ]
         h["competing_explanations"] = [
             other.rel.text() for j, other in enumerate(result.entries)
             if j != i and other.rel.lhs_var() == result.entries[i].rel.lhs_var()
@@ -953,15 +1078,103 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
 
     known_matches = [h for h in hypotheses
                      if h["classification"] in ("rediscovered_relationship", "known_relationship")]
+    known_matches += [
+        {"relation": model["relation"], "classification": model["classification"],
+         "known_law_match": True}
+        for model in catalog_models
+        if model["classification"] == "known_relationship_supported_on_dataset"
+    ]
     candidate = [h for h in hypotheses
                  if h["classification"] in ("supported_candidate", "promising_hypothesis")]
     rejected = [h for h in hypotheses if h["classification"] == "rejected"]
-    if candidate:
+    known_baselines = [model for model in catalog_models
+                       if math.isfinite(model["held_out_error"])]
+    known_model_failures = [model for model in known_baselines
+                            if model["held_out_error"] > accept_err]
+    model_discrepancies = []
+    for entry, hypothesis in zip(result.entries, hypotheses):
+        if (hypothesis["classification"] != "supported_candidate"
+                or not entry.rel.is_explicit()):
+            continue
+        for baseline in known_baselines:
+            if baseline["target"] != entry.rel.lhs_var():
+                continue
+            known_error = float(baseline["held_out_error"])
+            candidate_error = float(entry.stats["test"])
+            if (known_error > accept_err and candidate_error <= accept_err
+                    and known_error - candidate_error >= max(0.005, accept_err * 0.25)
+                    and known_error >= 2 * max(candidate_error, 1e-9)):
+                model_discrepancies.append({
+                    "known_model": baseline["relation"],
+                    "candidate_model": entry.rel.text(),
+                    "known_model_held_out_error": known_error,
+                    "candidate_held_out_error": candidate_error,
+                })
+    if nasa_data and known_matches:
         gap = {
-            "status": ("candidate_residuals_observed" if any(
-                h["classification"] == "supported_candidate" for h in candidate
-            ) else "potential_pattern_needs_more_evidence"),
-            "summary": "One or more fitted candidates remain after comparison with the local equation catalog; this does not establish a literature gap.",
+            "status": "known_relation_consistency_only",
+            "summary": "Catalog parameters are consistent with a locally known relationship, but this source may derive semi-major axis from period and stellar mass; independent validation is not established.",
+            "known": [r["title"] for r in references],
+            "unexplained": [h["relation"] for h in candidate],
+            "evidence": [h["relation"] for h in known_matches],
+            "why_it_matters": None,
+            "confidence": {
+                "level": "low",
+                "basis": "Catalog parameter consistency can be circular and is not an independent experiment.",
+            },
+            "missing_evidence": [
+                "Raw orbital observations with independently determined period, semi-major axis, and stellar mass.",
+            ],
+        }
+    elif model_discrepancies and not nasa_data:
+        gap = {
+            "status": "candidate_model_discrepancy",
+            "summary": "A supported candidate substantially improves held-out error over a locally catalogued model; this is a model-discrepancy signal, not a discovery or literature-gap claim.",
+            "known": [r["title"] for r in references],
+            "unexplained": [item["candidate_model"] for item in model_discrepancies],
+            "evidence": model_discrepancies,
+            "why_it_matters": "The established model may omit variables or conditions relevant to this dataset.",
+            "testable_question": "Does the improvement persist in a separately collected experiment under controlled conditions?",
+            "confidence": {
+                "level": "low",
+                "basis": "Heuristic error comparison on one dataset; not calibrated and not a literature search.",
+            },
+            "missing_evidence": [
+                "Independent replication with measurement uncertainties and explicit controls.",
+                "Literature review beyond the bundled equation catalog.",
+            ],
+        }
+    elif known_model_failures and not nasa_data:
+        gap = {
+            "status": "known_model_mismatch_requires_investigation",
+            "summary": "A sourced catalog model exceeds the configured held-out error threshold. This may indicate missing conditions, measurement/systematic effects, or model inadequacy; it is not evidence of new physics.",
+            "known": [r["title"] for r in references],
+            "unexplained": [model["equation"] for model in known_model_failures],
+            "evidence": [
+                {"equation": model["equation"],
+                 "held_out_error": model["held_out_error"],
+                 "validation_error": model["validation_error"],
+                 "dimensions": model["dimensions"]}
+                for model in known_model_failures
+            ],
+            "why_it_matters": "The data may lie outside the equation's assumptions or expose an unmodeled effect.",
+            "testable_question": "Do the residuals persist after checking the equation's assumptions, calibration, and controlled conditions?",
+            "confidence": {
+                "level": "low",
+                "basis": "A single dataset's held-out residuals do not identify their physical cause.",
+            },
+            "missing_evidence": [
+                "Independent replication with measurement uncertainties and explicit applicability conditions.",
+                "Review of instrument calibration and data-processing provenance.",
+            ],
+        }
+    elif candidate:
+        gap = {
+            "status": ("catalog_pattern_requires_independent_data" if nasa_data
+                       else "candidate_requires_literature_review"),
+            "summary": ("A candidate relationship remains in catalog data, but its parameters may be derived from the same model."
+                        if nasa_data else
+                        "A fitted relationship remains after local catalog comparison, but no supported discrepancy against a relevant known model was established. This is not evidence of a research gap."),
             "known": [r["title"] for r in references],
             "unexplained": [h["relation"] for h in candidate],
             "evidence": [
@@ -976,21 +1189,6 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             "missing_evidence": [
                 "Independent replication with a separately collected dataset.",
                 "Literature review beyond the bundled equation catalog.",
-            ],
-        }
-    elif known_matches and nasa_data:
-        gap = {
-            "status": "known_relation_consistency_only",
-            "summary": "Catalog parameters are consistent with a locally known relationship, but this source may derive semi-major axis from period and stellar mass; independent validation is not established.",
-            "known": [r["title"] for r in references],
-            "unexplained": [], "evidence": [h["relation"] for h in known_matches],
-            "why_it_matters": None,
-            "confidence": {
-                "level": "low",
-                "basis": "Catalog parameter consistency can be circular and is not an independent experiment.",
-            },
-            "missing_evidence": [
-                "Raw orbital observations with independently determined period, semi-major axis, and stellar mass.",
             ],
         }
     elif known_matches:
@@ -1035,6 +1233,8 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             "independent_dataset_validation": (
                 False if nasa_data else "not established from dataset metadata"
             ),
+            "measurement_uncertainty": uncertainty_diagnostic,
+            "catalog_model_comparisons": catalog_models,
             "acceptance_error_threshold": accept_err,
             "rows": int(result.bundle.full.n),
             "experiments": int(result.bundle.full.n_exp),
@@ -1064,7 +1264,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
         "limitations": [
             "Catalog claims are curated pointers; source pages and all scientific assumptions should be reviewed before use.",
             "The bundled equation catalog is small and is not a substitute for literature review.",
-            "Per-observation measurement uncertainties are not propagated or used to weight fits.",
+            "The discovery engine does not weight fits or candidate acceptance by per-observation uncertainties; only the NASA Kepler diagnostic propagates them to a first-order residual check.",
             "Catalog datasets are not necessarily raw observations and may contain selection/systematic effects.",
             "Candidate equations describe association, not causation or confirmed new physics.",
         ],
@@ -1090,7 +1290,7 @@ def continue_investigation(run_id, dataset=None, units=None, source=None,
         old_data = previous.get("dataset", {})
         snapshot = old_data.get("snapshot")
         if snapshot:
-            dataset = snapshot["columns"]
+            dataset = _restore_snapshot(snapshot)
             units = units or snapshot.get("units") or old_data.get("units")
             inherited = old_data.get("provenance")
         else:
@@ -1175,7 +1375,20 @@ def render_markdown(report):
               f"- Strategy: {report.get('validation', {}).get('strategy', 'not run')}",
               "- The final holdout was not used for candidate selection.",
               "- Relationships are not claimed as new physical laws.", "",
-              "## Proposed next experiment", "",
+              "## Measurement uncertainty", ""]
+    uncertainty = report.get("validation", {}).get("measurement_uncertainty", {})
+    if uncertainty.get("status") == "diagnostic_only":
+        lines += [
+            f"- Median absolute standardized residual: "
+            f"{uncertainty['median_absolute_standardized_residual']:.3g}",
+            f"- Rows with reported uncertainties: {uncertainty['rows_with_uncertainties']}",
+            "- First-order diagnostic only; not used in fitting or candidate acceptance.",
+        ]
+    else:
+        lines.append(
+            f"- {uncertainty.get('reason', 'Per-observation uncertainties were unavailable.')}"
+        )
+    lines += ["", "## Proposed next experiment", "",
               f"- Status: {report['experiment_plan']['status']}",
               f"- Target: {report['experiment_plan'].get('target_to_measure', 'not specified')}",
               f"- Design: {report['experiment_plan'].get('reason', report['experiment_plan'].get('discriminating_result', 'not available'))}",
