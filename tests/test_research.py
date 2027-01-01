@@ -729,6 +729,85 @@ class IntegratedResearchTests(unittest.TestCase):
                 ["measurement_uncertainties_sha256"],
             )
 
+    def test_continuation_rechecks_saved_equations_without_refitting(self):
+        def measurements(seed, scale=1.0):
+            rng = np.random.default_rng(seed)
+            mass = np.exp(rng.uniform(np.log(0.2), np.log(20), 90))
+            acceleration = np.exp(rng.uniform(np.log(0.1), np.log(30), 90))
+            force = scale * mass * acceleration * (1 + rng.normal(0, 0.0005, 90))
+            return {"F": force, "m": mass, "a": acceleration}
+
+        provenance = {
+            "citation": "Separately generated synthetic test fixture; not measured evidence.",
+            "independent_validation": True,
+            "independence_reason": "Independent synthetic sample for software regression testing.",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "research.sqlite3"
+            first = run_investigation(
+                "Check force scaling across new evidence.", field="classical mechanics",
+                dataset=measurements(31), units={"F": "N", "m": "kg", "a": "m/s^2"},
+                outputs=["F"], database=db, memory=False, seed=7,
+            )
+            parent_law = next(
+                hypothesis for hypothesis in first["hypotheses"]
+                if hypothesis["relation"] == "F = a*m"
+            )
+            reproduced = continue_investigation(
+                first["id"], dataset=measurements(32),
+                dataset_provenance=provenance, database=db,
+            )
+            reused = continue_investigation(
+                first["id"], dataset=measurements(31),
+                dataset_provenance=provenance, database=db,
+            )
+            contradicted = continue_investigation(
+                first["id"], dataset=measurements(33, scale=5),
+                dataset_provenance=provenance, database=db,
+            )
+
+        passing = next(
+            item for item in reproduced["validation"]["prior_hypothesis_rechecks"]["hypotheses"]
+            if item["relation"] == parent_law["relation"]
+        )
+        failing = next(
+            item for item in contradicted["validation"]["prior_hypothesis_rechecks"]["hypotheses"]
+            if item["relation"] == parent_law["relation"]
+        )
+        self.assertEqual(
+            reproduced["validation"]["prior_hypothesis_rechecks"]["independence_status"],
+            "caller_declared_independent",
+        )
+        self.assertTrue(reproduced["validation"]["independent_dataset_validation"])
+        self.assertEqual(
+            reproduced["validation"]["independence_basis"],
+            "Caller-supplied provenance metadata.",
+        )
+        self.assertFalse(
+            reproduced["validation"]["prior_hypothesis_rechecks"]["same_dataset_digest"]
+        )
+        self.assertTrue(
+            reused["validation"]["prior_hypothesis_rechecks"]["same_dataset_digest"]
+        )
+        self.assertEqual(
+            reused["validation"]["prior_hypothesis_rechecks"]["independence_status"],
+            "same_dataset_reused",
+        )
+        self.assertFalse(reused["validation"]["independent_dataset_validation"])
+        self.assertEqual(
+            reused["validation"]["independence_basis"],
+            "The continuation reuses the parent dataset digest.",
+        )
+        self.assertFalse(passing["coefficients_refit"])
+        self.assertEqual(passing["status"], "held_out_screen_pass")
+        self.assertLess(passing["held_out_median_relative_error"], 0.02)
+        self.assertEqual(failing["status"], "held_out_screen_fail")
+        self.assertGreater(failing["held_out_median_relative_error"], 0.02)
+        self.assertIn(
+            "Prior equation coefficients were not refit",
+            render_markdown(reproduced),
+        )
+
     def test_mocked_source_run_labels_proposals_not_as_measurements(self):
         rng = np.random.default_rng(44)
         a = np.exp(rng.uniform(np.log(0.1), np.log(20), 90))

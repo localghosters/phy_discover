@@ -983,6 +983,7 @@ def _hypothesis_dict(entry, threshold):
     st = entry.stats
     return {
         "relation": entry.rel.text(),
+        "relation_model": engine.relation_to_dict(entry.rel),
         "implicit_form": entry.rel.implicit_text(),
         "classification": _candidate_classification(entry, threshold),
         "confidence": {
@@ -1006,6 +1007,75 @@ def _hypothesis_dict(entry, threshold):
         "competing_explanations": [],
         "limitations": list(entry.warn),
         "known_law_match": entry.cls == "KNOWN",
+    }
+
+
+def _recheck_prior_hypotheses(prior_hypotheses, bundle, current_digest,
+                              parent_digest, dataset_provenance, threshold):
+    if prior_hypotheses is None:
+        return None
+    same_dataset = bool(parent_digest and current_digest == parent_digest)
+    declared_independence = dataset_provenance.get("independent_validation")
+    results = []
+    for hypothesis in prior_hypotheses:
+        item = {
+            "relation": hypothesis.get("relation", "unavailable"),
+            "parent_classification": hypothesis.get("classification"),
+            "coefficients_refit": False,
+            "validation_strategy": bundle.validation_strategy,
+        }
+        model = hypothesis.get("relation_model")
+        if not isinstance(model, dict):
+            item.update(
+                status="unavailable",
+                reason="The prior report has no serialized equation for fixed-model testing.",
+            )
+            results.append(item)
+            continue
+        relation = engine.relation_from_dict(model)
+        missing = sorted(relation.variables() - set(bundle.full.cols))
+        if missing:
+            item.update(
+                status="unavailable",
+                missing_variables=missing,
+                reason="The continuation evidence does not contain every variable in this equation.",
+            )
+            results.append(item)
+            continue
+        stats = engine.evaluate_relation(relation, bundle)
+        dimensions = engine.dim_status(relation, bundle)
+        test_error = stats["test"]
+        dimensionally_inconsistent = dimensions.startswith("INCONSISTENT")
+        passes_screen = math.isfinite(test_error) and test_error <= threshold
+        item.update(
+            status=(
+                "dimensionally_inconsistent" if dimensionally_inconsistent else
+                "held_out_screen_pass" if passes_screen else "held_out_screen_fail"
+            ),
+            held_out_median_relative_error=test_error,
+            maximum_validation_experiment_error=stats["max_exp"],
+            comparison_threshold=threshold,
+            dimensions=dimensions,
+            passes_screen=bool(passes_screen and not dimensionally_inconsistent),
+        )
+        results.append(item)
+    return {
+        "status": "completed" if results else "no_prior_hypotheses",
+        "parent_dataset_sha256": parent_digest,
+        "continuation_dataset_sha256": current_digest,
+        "same_dataset_digest": same_dataset,
+        "independence_status": (
+            "same_dataset_reused" if same_dataset else
+            "caller_declared_independent" if declared_independence is True else
+            "caller_declared_dependent" if declared_independence is False else
+            "not_established"
+        ),
+        "independence_reason": dataset_provenance.get("independence_reason"),
+        "interpretation": (
+            "Prior equations were evaluated with saved coefficients unchanged on the continuation "
+            "run's final holdout. A passing screen is not confirmation of a new physical law."
+        ),
+        "hypotheses": results,
     }
 
 
@@ -1178,7 +1248,8 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
                       database="phy_research.sqlite3", memory=None, seed=42,
                       accept_err=0.02, arxiv_query=None, progress=None,
                       parent_run_id=None, inherited_provenance=None, outputs=None,
-                      dataset_provenance=None, measurement_uncertainties=None):
+                      dataset_provenance=None, measurement_uncertainties=None,
+                      prior_hypotheses=None, parent_dataset_sha256=None):
     """Execute a bounded evidence → discovery → validation → report workflow."""
     if not 0 < accept_err < 1:
         raise ValueError("accept_err must be between 0 and 1")
@@ -1314,8 +1385,16 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
                 ],
             },
             "hypotheses": [],
-            "validation": {"status": "not_run",
-                           "measurement_uncertainty": {"status": "not_run"}},
+            "validation": {
+                "status": "not_run",
+                "measurement_uncertainty": {"status": "not_run"},
+                **({
+                    "prior_hypothesis_rechecks": {
+                        "status": "unavailable",
+                        "reason": "No continuation dataset was available to test the prior equations.",
+                    },
+                } if prior_hypotheses is not None else {}),
+            },
             "experiment_plan": {"status": "blocked",
                                 "reason": "A candidate model and empirical ranges are required.",
                                 "performed": False},
@@ -1397,6 +1476,24 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
         domain=field, commit=not non_independent_data, accept_err=accept_err,
     )
     digest, digest_scope = _dataset_digest(result, dataset)
+    prior_hypothesis_rechecks = _recheck_prior_hypotheses(
+        prior_hypotheses, result.bundle, digest, parent_dataset_sha256,
+        dataset_provenance, accept_err,
+    )
+    same_parent_dataset = bool(parent_dataset_sha256 and digest == parent_dataset_sha256)
+    if nasa_data or same_parent_dataset:
+        independent_validation = False
+        independence_basis = (
+            "The continuation reuses the parent dataset digest."
+            if same_parent_dataset else
+            "NASA catalog parameters are not treated as independent measurements."
+        )
+    elif "independent_validation" in dataset_provenance:
+        independent_validation = dataset_provenance["independent_validation"]
+        independence_basis = "Caller-supplied provenance metadata."
+    else:
+        independent_validation = None
+        independence_basis = "Independence was not established from the supplied metadata."
     data_variables = set(result.bundle.variables)
     catalog_models = []
     for claim, relation in known_claims:
@@ -1725,10 +1822,10 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             "status": "completed" if hypotheses else "no_candidates",
             "strategy": result.bundle.validation_strategy,
             "final_holdout_used_for_selection": False,
-            "independent_dataset_validation": (
-                False if nasa_data else "not established from dataset metadata"
-            ),
+            "independent_dataset_validation": independent_validation,
+            "independence_basis": independence_basis,
             "measurement_uncertainty": uncertainty_diagnostic,
+            "prior_hypothesis_rechecks": prior_hypothesis_rechecks,
             "catalog_model_comparisons": catalog_models,
             "acceptance_error_threshold": accept_err,
             "rows": int(result.bundle.full.n),
@@ -1802,6 +1899,7 @@ def continue_investigation(run_id, dataset=None, units=None, source=None,
     inherited = None
     if dataset is not None and source:
         raise ValueError("Choose either a new local dataset or an external source, not both")
+    new_evidence_supplied = dataset is not None or source is not None
     reuse_previous = dataset is None and source is None
     if reuse_previous:
         old_data = previous.get("dataset", {})
@@ -1853,6 +1951,10 @@ def continue_investigation(run_id, dataset=None, units=None, source=None,
         outputs=outputs,
         dataset_provenance=dataset_provenance,
         measurement_uncertainties=measurement_uncertainties,
+        prior_hypotheses=(
+            previous.get("hypotheses", []) if new_evidence_supplied else None
+        ),
+        parent_dataset_sha256=previous.get("dataset", {}).get("sha256"),
         parent_run_id=run_id, inherited_provenance=inherited,
     )
 
@@ -1947,6 +2049,34 @@ def render_markdown(report):
         lines.append(
             f"- {uncertainty.get('reason', 'Per-observation uncertainties were unavailable.')}"
         )
+    rechecks = report.get("validation", {}).get("prior_hypothesis_rechecks")
+    if rechecks:
+        lines += [
+            "", "## Prior hypotheses tested on continuation evidence", "",
+            f"- Evidence independence: `{rechecks.get('independence_status', 'not established')}`.",
+            f"- Same dataset digest as parent: `{rechecks.get('same_dataset_digest', 'not available')}`.",
+        ]
+        if rechecks.get("hypotheses"):
+            lines += [
+                "- Prior equation coefficients were not refit; this is a held-out screen, not confirmation.",
+                "",
+                "| Prior relationship | Result | Held-out error | Threshold |",
+                "|---|---|---:|---:|",
+            ]
+            for item in rechecks["hypotheses"]:
+                lines.append(
+                    f"| `{item['relation']}` | `{item['status']}` | "
+                    f"{format_percent(item.get('held_out_median_relative_error'))} | "
+                    f"{format_percent(item.get('comparison_threshold'))} |"
+                )
+        else:
+            lines.append(
+                f"- {rechecks.get('reason', 'No prior hypotheses were available for rechecking.')}"
+            )
+        if rechecks.get("independence_reason"):
+            lines.append(f"- Independence note: {rechecks['independence_reason']}")
+        if rechecks.get("interpretation"):
+            lines.append(f"- {rechecks['interpretation']}")
     lines += ["", "## Proposed next experiment", "",
               f"- Status: {report['experiment_plan']['status']}",
               f"- Target: {report['experiment_plan'].get('target_to_measure', 'not specified')}",

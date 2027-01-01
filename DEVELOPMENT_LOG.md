@@ -37,12 +37,16 @@
   data, saved values/digests for reproducibility and continuation, plus a full-dataset standardized
   residual diagnostic. Explicitly diagnostic-only; it does not affect model fitting, hypothesis
   selection, or acceptance and is not an independent goodness-of-fit test.
+- Serialized fitted equation structures in reports and added continuation-time checks of prior
+  equations with coefficients held fixed on the new dataset's untouched final holdout. The report
+  distinguishes same-dataset reuse, caller-declared independence/dependence, and unestablished
+  independence; these checks never refit or promote the prior classification.
 - The pinned CMS dimuon example includes a reproducible descriptive SVG histogram with counts,
   binning, and an explicit caveat that the visualization is not a significance analysis.
 
 ### Verified
 
-- The full test suite passes: 33 tests on Python 3.12.3 with NumPy 2.6.0.
+- The full test suite passes: 34 tests on Python 3.12.3 with NumPy 2.6.0.
 - Controlled software fixtures exercise mechanics, electromagnetism, thermodynamics, model
   mismatch reporting, exploratory residual-association leads, noise-only inconclusive outcomes,
   research persistence, provenance-aware memory reuse/commit safeguards, and competing-model
@@ -55,6 +59,9 @@
   arrays, and a paired run verifying identical candidate classifications and validation metrics
   with versus without supplied uncertainties; a CLI integration test verifies JSON input and
   report persistence.
+- Fixed-equation continuation checks are exercised on separate synthetic samples and a deliberately
+  changed force scale, verifying both held-out pass/fail behavior, unchanged coefficients, and
+  refusal to call a reused digest independent.
 - A live NASA retrieval attempt could not resolve the external endpoint in this environment. No
   actual NASA data or paper metadata were retrieved, and no empirical discovery is claimed.
 
