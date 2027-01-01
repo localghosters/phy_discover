@@ -21,11 +21,12 @@
   uncertainty, instrument limits, cost, or safety.
 - Added linked continuation from verified input snapshots or unchanged local source files.
 - Preserved the existing CLI and added offline knowledge search plus research start, searchable
-  history, show, export, and continue commands.
+  history, show, export, and continue commands. Research starts can select response variables,
+  persist that choice, and reuse it during continuation.
 
 ### Verified
 
-- The full test suite passes: 26 tests on Python 3.12.3 with NumPy 2.6.0.
+- The full test suite passes: 27 tests on Python 3.12.3 with NumPy 2.6.0.
 - Controlled software fixtures exercise mechanics, electromagnetism, thermodynamics, model
   mismatch reporting, exploratory residual-association leads, noise-only inconclusive outcomes,
   research persistence, and competing-model setting ranking. These are implementation tests, not

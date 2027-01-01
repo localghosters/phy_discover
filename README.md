@@ -130,7 +130,7 @@ phy-discover knowledge --field "classical mechanics"
 phy-discover knowledge kepler
 phy-discover research start \
   --question "Does orbital period follow the two-body Kepler scaling?" \
-  --field astrophysics --source nasa-exoplanets --out-dir research/
+  --field astrophysics --source nasa-exoplanets --outputs P --out-dir research/
 phy-discover research search newton --field "classical mechanics"
 phy-discover research history
 phy-discover research show RUN_ID
@@ -145,6 +145,9 @@ recorded and do not become evidence. For local data, pass `--dataset data.csv` a
 `--units units.json` (a JSON map from column name to unit, e.g.
 `{"F":"N","m":"kg","a":"m/s^2"}`). Catalog matching is enabled only for documented variable
 names and matching declared units; otherwise the catalog is context, not a match oracle.
+For local datasets, `--outputs V` limits discovery to a measured response variable; choices are
+stored in the run configuration and reused when continuing the investigation. The NASA source
+currently models period `P` only.
 The exoplanet catalog is only a consistency check: semi-major-axis values may themselves be
 derived from period and stellar mass using Kepler's law, so this source cannot independently
 validate a Kepler relationship. Available asymmetric catalog uncertainties are retained and used

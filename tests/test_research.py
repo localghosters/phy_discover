@@ -88,6 +88,16 @@ class KnowledgeBaseTests(unittest.TestCase):
                             and event["status"] == "unavailable"
                             for event in report["events"]))
 
+    def test_nasa_source_rejects_unsupported_response_before_network_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("urllib.request.urlopen", side_effect=AssertionError("network must not run")):
+                with self.assertRaisesRegex(ValueError, "supports output variable P only"):
+                    run_investigation(
+                        "Explore exoplanet orbital periods.", field="astrophysics",
+                        source="nasa-exoplanets", outputs=["a"],
+                        database=Path(directory) / "research.sqlite3",
+                    )
+
     def test_nasa_tap_client_parses_only_finite_positive_records(self):
         rows = ["pl_name,pl_orbper,pl_orbpererr1,pl_orbpererr2,"
                 "pl_orbsmax,pl_orbsmaxerr1,pl_orbsmaxerr2,st_mass,st_masserr1,st_masserr2"]
@@ -332,7 +342,7 @@ class IntegratedResearchTests(unittest.TestCase):
             db = Path(directory) / "research.sqlite3"
             first = run_investigation(
                 "Test Newtonian force scaling.", field="classical mechanics",
-                dataset=data, units=units, database=db, seed=7,
+                dataset=data, units=units, database=db, seed=7, outputs=["F"],
             )
             second = continue_investigation(first["id"], database=db)
             repository = ResearchRepository(db)
@@ -355,6 +365,9 @@ class IntegratedResearchTests(unittest.TestCase):
         self.assertEqual(second["dataset"]["sha256"], first["dataset"]["sha256"])
         self.assertEqual(second["dataset"]["units"], units)
         self.assertEqual(second["dataset"]["rows"], first["dataset"]["rows"])
+        self.assertEqual(
+            second["reproducibility"]["input_configuration"]["outputs"], ["F"]
+        )
         self.assertEqual(next(row for row in history if row["run_id"] == second["id"])
                          ["parent_run_id"], first["id"])
         self.assertEqual(
@@ -401,7 +414,7 @@ class IntegratedResearchTests(unittest.TestCase):
             report = run_investigation(
                 "Does net force scale with mass and acceleration?",
                 field="classical mechanics", dataset=csv_path, units=units,
-                database=db, seed=10, accept_err=0.02,
+                database=db, seed=10, accept_err=0.02, outputs=["F"],
             )
             stored = ResearchRepository(db).get_investigation(report["id"])
 
@@ -410,6 +423,7 @@ class IntegratedResearchTests(unittest.TestCase):
         self.assertEqual(len(report["dataset"]["sha256"]), 64)
         self.assertIn("raw local file bytes", report["dataset"]["digest_scope"])
         self.assertEqual(report["dataset"]["units"], units)
+        self.assertEqual(report["reproducibility"]["input_configuration"]["outputs"], ["F"])
         self.assertFalse(report["validation"]["final_holdout_used_for_selection"])
         self.assertTrue(any(h["classification"] == "rediscovered_relationship"
                             and h["validation"]["held_out_median_relative_error"] < 0.02

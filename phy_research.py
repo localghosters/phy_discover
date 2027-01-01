@@ -978,10 +978,19 @@ def _experiment_plan(entries, bundle, threshold):
 def run_investigation(question, field="general", dataset=None, units=None, source=None,
                       database="phy_research.sqlite3", memory=None, seed=42,
                       accept_err=0.02, arxiv_query=None, progress=None,
-                      parent_run_id=None, inherited_provenance=None):
+                      parent_run_id=None, inherited_provenance=None, outputs=None):
     """Execute a bounded evidence → discovery → validation → report workflow."""
     if not 0 < accept_err < 1:
         raise ValueError("accept_err must be between 0 and 1")
+    if outputs is not None:
+        if (isinstance(outputs, str) or not isinstance(outputs, (list, tuple))
+                or not outputs or any(not isinstance(output, str) or not output for output in outputs)):
+            raise ValueError("outputs must be a non-empty list of variable names")
+        if len(set(outputs)) != len(outputs):
+            raise ValueError("outputs must not contain duplicate variable names")
+        outputs = list(outputs)
+    if source == "nasa-exoplanets" and outputs is not None and outputs != ["P"]:
+        raise ValueError("The NASA exoplanet source currently supports output variable P only")
     def notify(stage, detail):
         if progress is not None:
             progress(stage, detail)
@@ -1059,7 +1068,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             "literature_metadata": literature, "notes": notes, "events": events,
             "reproducibility": {"seed": seed, "accept_err": accept_err,
                                 "input_configuration": {"question": question, "field": field,
-                                                        "units": units}},
+                                                        "units": units, "outputs": outputs}},
             "limitations": ["No data were analyzed; no research gap or physical finding is asserted."],
         }
         report = _json_safe(report)
@@ -1103,7 +1112,10 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
     if len(dims) < 2:
         dims = None
     base_dims = engine.BASE_UNITS if dims else None
-    outputs = ["P"] if nasa_data else None
+    if nasa_data:
+        engine_outputs = ["P"]
+    else:
+        engine_outputs = outputs
     engine_data = dataset
     if isinstance(dataset, os.PathLike):
         engine_data = os.fspath(dataset)
@@ -1112,7 +1124,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
                        for item in dataset]
     notify("analysis", "running candidate search with an untouched final holdout")
     result = engine.discover(
-        engine_data, outputs=outputs, dims=dims, base_dims=base_dims, known=known,
+        engine_data, outputs=engine_outputs, dims=dims, base_dims=base_dims, known=known,
         seed=seed, verbose=False, priors=False, memory=memory, name=question[:80],
         domain=field, commit=True, accept_err=accept_err,
     )
@@ -1417,7 +1429,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             "seed": seed, "accept_err": accept_err, "engine": "phy_discover",
             "validation_strategy": result.bundle.validation_strategy,
             "input_configuration": {"question": question, "field": field, "source": source,
-                                    "units": units},
+                                    "units": units, "outputs": outputs},
         },
         "limitations": [
             "Catalog claims are curated pointers; source pages and all scientific assumptions should be reviewed before use.",
@@ -1436,7 +1448,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
 
 def continue_investigation(run_id, dataset=None, units=None, source=None,
                            database="phy_research.sqlite3", memory=None, seed=None,
-                           accept_err=None, arxiv_query=None, progress=None):
+                           accept_err=None, arxiv_query=None, progress=None, outputs=None):
     """Continue an unresolved run with new evidence or its verified saved input."""
     repo = ResearchRepository(database)
     previous = repo.get_investigation(run_id)
@@ -1470,6 +1482,8 @@ def continue_investigation(run_id, dataset=None, units=None, source=None,
 
     configuration = previous.get("reproducibility", {})
     validation = previous.get("validation", {})
+    if outputs is None:
+        outputs = configuration.get("input_configuration", {}).get("outputs")
     return run_investigation(
         previous["question"], field=previous.get("field", "general"),
         dataset=dataset, units=units, source=source, database=database,
@@ -1477,6 +1491,7 @@ def continue_investigation(run_id, dataset=None, units=None, source=None,
         accept_err=(accept_err if accept_err is not None else
                     validation.get("acceptance_error_threshold", 0.02)),
         arxiv_query=arxiv_query, progress=progress,
+        outputs=outputs,
         parent_run_id=run_id, inherited_provenance=inherited,
     )
 
@@ -1601,6 +1616,7 @@ def main(argv=None):
     start.add_argument("--out-dir", default=".")
     start.add_argument("--seed", type=int, default=42)
     start.add_argument("--accept-error", type=float, default=0.02)
+    start.add_argument("--outputs", nargs="+", help="measured response variable(s) to model")
     history = actions.add_parser("history")
     history.add_argument("--db", default="phy_research.sqlite3")
     history.add_argument("--limit", type=int, default=20)
@@ -1628,6 +1644,7 @@ def main(argv=None):
     continuation.add_argument("--out-dir", default=".")
     continuation.add_argument("--seed", type=int)
     continuation.add_argument("--accept-error", type=float)
+    continuation.add_argument("--outputs", nargs="+", help="response variables; defaults to the prior run setting")
     args = parser.parse_args(argv)
     repo = ResearchRepository(args.db)
 
@@ -1654,6 +1671,7 @@ def main(argv=None):
             database=args.db, memory=args.memory, seed=args.seed,
             accept_err=args.accept_error, arxiv_query=args.arxiv_query,
             progress=lambda stage, detail: print(f"[{stage}] {detail}", flush=True),
+            outputs=args.outputs,
         )
         out_dir = Path(args.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1674,6 +1692,7 @@ def main(argv=None):
                 database=args.db, memory=args.memory, seed=args.seed,
                 accept_err=args.accept_error, arxiv_query=args.arxiv_query,
                 progress=lambda stage, detail: print(f"[{stage}] {detail}", flush=True),
+                outputs=args.outputs,
             )
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
