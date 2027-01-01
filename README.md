@@ -175,11 +175,14 @@ fitting or accept/reject hypotheses.
 
 Each investigation records its configuration, dataset digest and provenance, sourced background,
 candidate classifications, train/validation/final-holdout metrics, limitations, and proposed
-follow-up settings in `phy_research.sqlite3` and exports Markdown and JSON. `research history`
-and `research export` work offline. Proposed settings are explicitly not measurements.
-`research continue RUN_ID` resumes from a saved bounded input snapshot when available; local
-file inputs are reused only if their recorded byte digest still matches. Otherwise, supply a new
-dataset or source explicitly. Continued runs are linked to their parent in research history.
+follow-up settings in `phy_research.sqlite3` and exports Markdown and JSON. Supported tabular
+inputs up to 10,000 total rows are snapshotted with their experiment grouping; larger or unsupported
+inputs are marked as unsnapshotted. `research history` and `research export` work offline. Proposed
+settings are explicitly not measurements. `research continue RUN_ID` resumes from a saved snapshot
+when available, including after its original files have been removed. If no snapshot was saved,
+local file inputs can be reused only while their recorded byte digest still matches. Otherwise,
+supply a new dataset or source explicitly. Continued runs are linked to their parent in research
+history.
 When explicitly given new evidence, continuation also evaluates each serialized prior equation with
 its original coefficients unchanged against the new run's final holdout. The report shows the
 equation, held-out error, dimensional status, and whether the caller declared independent evidence.

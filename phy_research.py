@@ -741,12 +741,28 @@ def _dataset_digest(result, original_input=None):
 
 
 def _column_snapshot(dataset, units=None, limit=10000):
-    if not isinstance(dataset, dict):
+    items = dataset if isinstance(dataset, (list, tuple)) else [dataset]
+    if not items:
         return None
-    columns = {str(name): np.asarray(values).tolist() for name, values in dataset.items()}
-    lengths = {len(values) for values in columns.values() if isinstance(values, list)}
-    if len(lengths) != 1 or (lengths and next(iter(lengths)) > limit):
-        return None
+    experiment_columns = []
+    total_rows = 0
+    for item in items:
+        if isinstance(item, (str, os.PathLike)):
+            table = engine._read_csv_table(os.fspath(item))
+        elif isinstance(item, dict) or (
+            hasattr(item, "to_dict") and hasattr(item, "columns")
+        ):
+            table = engine._table_from(item)
+        else:
+            return None
+        columns = {str(name): np.asarray(values).tolist() for name, values in table.items()}
+        lengths = {len(values) for values in columns.values() if isinstance(values, list)}
+        if len(lengths) != 1:
+            return None
+        total_rows += next(iter(lengths), 0)
+        if total_rows > limit:
+            return None
+        experiment_columns.append(columns)
 
     def clean(value):
         if isinstance(value, list):
@@ -759,22 +775,39 @@ def _column_snapshot(dataset, units=None, limit=10000):
             return value
         return str(value)
 
-    return {"columns": {name: clean(values) for name, values in columns.items()},
-            "units": dict(units or {})}
+    if len(experiment_columns) == 1:
+        return {
+            "columns": {
+                name: clean(values) for name, values in experiment_columns[0].items()
+            },
+            "units": dict(units or {}),
+        }
+    return {
+        "experiments": [
+            {"columns": {name: clean(values) for name, values in columns.items()}}
+            for columns in experiment_columns
+        ],
+        "units": dict(units or {}),
+    }
 
 
 def _restore_snapshot(snapshot):
-    restored = {}
-    for name, values in snapshot.get("columns", {}).items():
-        if isinstance(values, list) and all(
-            value is None or isinstance(value, (int, float, bool)) for value in values
-        ):
-            restored[name] = np.asarray(
-                [np.nan if value is None else float(value) for value in values], dtype=float
-            )
-        else:
-            restored[name] = np.asarray(values)
-    return restored
+    def restore_columns(columns):
+        restored = {}
+        for name, values in columns.items():
+            if isinstance(values, list) and all(
+                value is None or isinstance(value, (int, float, bool)) for value in values
+            ):
+                restored[name] = np.asarray(
+                    [np.nan if value is None else float(value) for value in values], dtype=float
+                )
+            else:
+                restored[name] = np.asarray(values)
+        return restored
+
+    if "experiments" in snapshot:
+        return [restore_columns(item["columns"]) for item in snapshot["experiments"]]
+    return restore_columns(snapshot.get("columns", {}))
 
 
 def _measurement_uncertainty_diagnostic(dataset, source_info):
@@ -1616,6 +1649,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
             "source": "user-provided local dataset",
             "files": [str(Path(p).resolve()) for p in paths],
             "sha256": digest, "digest_scope": digest_scope,
+            "source_file_sha256": digest,
         }
     else:
         source_info = {"source": "user-provided in-memory dataset", "sha256": digest,
@@ -1813,6 +1847,7 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
     notify("validation", f"evaluated {len(hypotheses)} candidates; final holdout was not used for selection")
     status = "analysis_complete" if hypotheses else "inconclusive"
     snapshot_units = units or (source_info.get("columns", {}) if source_info else {})
+    input_snapshot = _column_snapshot(dataset, snapshot_units)
     report = {
         "schema_version": 1, "id": run_id, "parent_run_id": parent_run_id,
         "created_at": _utc_now(),
@@ -1838,7 +1873,11 @@ def run_investigation(question, field="general", dataset=None, units=None, sourc
                     "units": snapshot_units,
                     "rows": int(result.bundle.full.n), "experiments": int(result.bundle.full.n_exp),
                     "sha256": digest, "digest_scope": digest_scope,
-                    "snapshot": _column_snapshot(dataset, snapshot_units),
+                    "snapshot": input_snapshot,
+                    "snapshot_status": (
+                        "available" if input_snapshot is not None
+                        else "omitted_above_row_limit_or_unsupported"
+                    ),
                     "measurement_uncertainties": uncertainty_input,
                     "measurement_uncertainties_sha256": uncertainty_digest},
         "literature_metadata": literature, "notes": notes, "events": events + [
@@ -1905,6 +1944,15 @@ def continue_investigation(run_id, dataset=None, units=None, source=None,
         old_data = previous.get("dataset", {})
         snapshot = old_data.get("snapshot")
         if snapshot:
+            paths = old_data.get("provenance", {}).get("files", [])
+            original_file_digest = old_data.get("provenance", {}).get(
+                "source_file_sha256"
+            )
+            if (paths and original_file_digest and all(Path(path).is_file() for path in paths)
+                    and _file_set_digest(paths) != original_file_digest):
+                raise ValueError(
+                    "A prior input file changed since the saved run; supply the intended dataset explicitly."
+                )
             dataset = _restore_snapshot(snapshot)
             units = units or snapshot.get("units") or old_data.get("units")
             inherited = old_data.get("provenance")
@@ -1995,7 +2043,12 @@ def render_markdown(report):
         f"- SHA-256: `{dataset.get('sha256')}`",
         f"- Digest scope: {dataset.get('digest_scope', 'not available')}",
         f"- Units: `{dataset.get('units', {})}`",
+        f"- Saved input snapshot: `{dataset.get('snapshot_status', 'not available')}`",
     ]
+    if dataset.get("snapshot_status") == "omitted_above_row_limit_or_unsupported":
+        lines.append(
+            "- Snapshot unavailable; re-running requires access to the unchanged original input file(s)."
+        )
     if dataset.get("provenance", {}).get("url"):
         lines.append(f"- Retrieved from: {dataset['provenance']['url']}")
     lines += ["", "## Competing hypotheses and validation", ""]

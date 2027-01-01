@@ -574,6 +574,47 @@ class IntegratedResearchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed"):
                 continue_investigation(first["id"], database=db)
 
+    def test_deleted_csv_experiments_resume_from_bounded_snapshot(self):
+        rng = np.random.default_rng(918)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = []
+            for index in range(3):
+                mass = np.exp(rng.uniform(np.log(0.2), np.log(10), 36))
+                acceleration = np.exp(rng.uniform(np.log(0.1), np.log(20), 36))
+                force = mass * acceleration * (1 + rng.normal(0, 0.001, 36))
+                path = root / f"experiment-{index}.csv"
+                np.savetxt(
+                    path, np.column_stack([force, mass, acceleration]),
+                    delimiter=",", header="F,m,a", comments="",
+                )
+                paths.append(path)
+            db = root / "research.sqlite3"
+            first = run_investigation(
+                "Check whether repeated force measurements agree.",
+                field="classical mechanics", dataset=paths,
+                units={"F": "N", "m": "kg", "a": "m/s^2"},
+                outputs=["F"], database=db, memory=False, seed=6,
+            )
+            self.assertEqual(first["dataset"]["snapshot_status"], "available")
+            self.assertEqual(len(first["dataset"]["snapshot"]["experiments"]), 3)
+            self.assertEqual(
+                first["dataset"]["provenance"]["source_file_sha256"],
+                first["dataset"]["sha256"],
+            )
+            for path in paths:
+                path.unlink()
+
+            resumed = continue_investigation(first["id"], database=db)
+
+        self.assertEqual(resumed["dataset"]["experiments"], 3)
+        self.assertEqual(resumed["validation"]["strategy"], "held-out experiment")
+        self.assertEqual(resumed["dataset"]["snapshot_status"], "available")
+        self.assertEqual(
+            resumed["dataset"]["provenance"]["source_file_sha256"],
+            first["dataset"]["sha256"],
+        )
+
     def test_simulated_regression_fixture_runs_pipeline_and_persists_validation(self):
         # This controlled fixture tests software behavior only; it is not evidence
         # of a physical result and is never exported as an empirical dataset.
@@ -620,6 +661,7 @@ class IntegratedResearchTests(unittest.TestCase):
         ))
         markdown = render_markdown(report)
         self.assertIn("Candidate separation: `no_competing_hypotheses`", markdown)
+        self.assertIn("Saved input snapshot: `available`", markdown)
         self.assertIn("- Set `", markdown)
 
     def test_local_response_uncertainties_are_aligned_and_diagnostic_only(self):

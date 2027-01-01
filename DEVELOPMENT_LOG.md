@@ -41,12 +41,16 @@
   equations with coefficients held fixed on the new dataset's untouched final holdout. The report
   distinguishes same-dataset reuse, caller-declared independence/dependence, and unestablished
   independence; these checks never refit or promote the prior classification.
+- Persist bounded snapshots for supported in-memory and local tabular inputs (up to 10,000 total
+  rows), preserving multi-file experiment grouping. Continuations can use these snapshots after
+  source files are removed; when the files remain, their original byte digest is still checked.
+  Reports explicitly mark inputs whose snapshots were omitted.
 - The pinned CMS dimuon example includes a reproducible descriptive SVG histogram with counts,
   binning, and an explicit caveat that the visualization is not a significance analysis.
 
 ### Verified
 
-- The full test suite passes: 34 tests on Python 3.12.3 with NumPy 2.6.0.
+- The full test suite passes: 35 tests on Python 3.12.3 with NumPy 2.6.0.
 - Controlled software fixtures exercise mechanics, electromagnetism, thermodynamics, model
   mismatch reporting, exploratory residual-association leads, noise-only inconclusive outcomes,
   research persistence, provenance-aware memory reuse/commit safeguards, and competing-model
@@ -62,6 +66,8 @@
 - Fixed-equation continuation checks are exercised on separate synthetic samples and a deliberately
   changed force scale, verifying both held-out pass/fail behavior, unchanged coefficients, and
   refusal to call a reused digest independent.
+- Multi-file CSV snapshots are exercised by deleting all original experiment files before
+  continuation and verifying the saved experiment count and held-out-experiment strategy.
 - A live NASA retrieval attempt could not resolve the external endpoint in this environment. No
   actual NASA data or paper metadata were retrieved, and no empirical discovery is claimed.
 
