@@ -36,6 +36,26 @@
 - A live NASA retrieval attempt could not resolve the external endpoint in this environment. No
   actual NASA data or paper metadata were retrieved, and no empirical discovery is claimed.
 
+### Actual-data traceability probe (not the platform acceptance demonstration)
+
+- Used the pinned [University of Padua MAPD2021 data mirror](https://github.com/Mmiglio/MAPD2021/tree/df42c4f61b89e358e3033f355a96ca5c02f4838e/datasets/lecture2/dimuon)
+  at commit `df42c4f61b89e358e3033f355a96ca5c02f4838e`. Its
+  [Lecture 2 notebook](https://github.com/Mmiglio/MAPD2021/blob/df42c4f61b89e358e3033f355a96ca5c02f4838e/notebooks/Lecture2.ipynb)
+  identifies the files as a
+  subset of CMS 2010 collision data from the CERN Open Data portal and documents the two-muon,
+  opposite-charge selection and four-momentum invariant-mass calculation.
+- Across `data_0.json` through `data_9.json`, the documented selection yielded 9,887 dimuon
+  records from 25,000 event rows. A 0.5 GeV histogram over 70–115 GeV peaked at 90.75 GeV with
+  151 events in the peak bin; the first and last five file partitions peaked at 90.75 and
+  91.75 GeV, respectively. The 80–100 GeV window contained 1,873 selected events.
+- The raw ten-file content digest was
+  `03be4e22283c4aafa961269ae8b21e9f2e7c035895fa78d11b9d6088afadf230`.
+- This was a descriptive external-data probe, not a result produced by the integrated research
+  CLI. The mirror does not identify a specific CERN record. The invariant mass is calculated
+  from the same four-momentum inputs, file partitions are not independent experiments, and no
+  background fit, detector-systematic analysis, or significance claim was performed. It is not
+  presented as new physics or as completion of the independent-data acceptance test.
+
 ### Remaining limitations
 
 - The bundled equation catalog is small, manually curated, and not a literature-complete or
