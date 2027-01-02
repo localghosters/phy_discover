@@ -886,3 +886,51 @@ python phy_discover.py --mode data --challenge all
 * Noise is assumed multiplicative and roughly Gaussian with occasional outliers.
 * A hypothesis is only as good as the range it was tested on; it checks 3x beyond the data it
   has seen, not beyond that.
+
+## Unified research execution architecture
+
+The two legacy project namespaces (`research_*` and `workflow_*` tables) are now migrated into one canonical persistent store (`unified_*` tables) implemented in `phy_unified.py`, with typed task contracts in `phy_unified_tasks.py`, the planner/scheduler/executors in `phy_unified_runtime.py`, and CLI handlers in `phy_unified_cli.py`. See [docs/unified_architecture.md](docs/unified_architecture.md) for the schema, lifecycle, migration and evidence-gate details.
+
+Capabilities:
+
+- One canonical project and task identity, typed inputs/outputs, dependency graphs, explainable priorities, required/optional/validation/experimental categories.
+- Atomic task claiming with leases, heartbeats, cancellation, retry/failure classification, checkpoints and interrupted-run recovery.
+- Idempotent legacy migration with schema versions, file backup, stable legacy-ID mapping, duplicate detection without automatic merging, foreign-key validation and interrupted-migration recovery.
+- Nineteen canonical typed task types covering question analysis, literature, knowledge graph, datasets, hypotheses, models, symbolic checks, numerical computation, simulation, sensitivity, falsification, independent evidence assessment, synthesis, reports and follow-ups.
+- Evidence-class enforcement, machine-enforced scientific gates, stale-conclusion invalidation, reproducibility records, changed-input detection and cross-project research memory.
+- Unified CLI under `phy-discover project ...` plus compatibility routing from existing `workflow projects` and `research project list` commands.
+
+```bash
+# Plan and run a damped-oscillator investigation (real model execution)
+python phy_discover.py project question \
+  --question "What is the motion of a damped oscillator with m=1 k=4 b=0.2 x0=1 v0=0?" \
+  --field "classical mechanics" \
+  --params '{"m":1,"k":4,"b":0.2,"x0":1,"v0":0}' \
+  --db research.sqlite3 --out-dir reports --json
+
+# RC circuit with bounded parameter sweep
+python phy_discover.py project question \
+  --question "How does capacitor voltage evolve in an RC circuit with R=1000 C=1e-6 V0=5?" \
+  --field electromagnetism --params '{"R":1000,"C":1e-6,"V0":5}' \
+  --sweep '{"R":[500,1000,2000]}' --max-sweep-evaluations 3 \
+  --db rc.sqlite3 --out-dir reports
+
+# Live dataset discovery/retrieval from a real provider
+python phy_discover.py project question \
+  --question "How does stream discharge relate to gage height at USGS monitoring sites?" \
+  --field "fluid mechanics" --discover-datasets --dataset-limit 2 \
+  --db river.sqlite3 --out-dir reports
+
+python phy_discover.py project list --db research.sqlite3
+python phy_discover.py project show <project_id> --db research.sqlite3
+python phy_discover.py project graph <project_id> --db research.sqlite3
+python phy_discover.py project resume <project_id> --db research.sqlite3
+python phy_discover.py project evidence <project_id> --db research.sqlite3 --json
+python phy_discover.py project reproducibility <project_id> --db research.sqlite3
+python phy_discover.py project migrate --db legacy.sqlite3 --json
+python phy_discover.py project doctor --db research.sqlite3
+```
+
+A deterministic three-domain script is in `examples/unified_research_demo.py`. It runs damped-oscillator validation, an RC sweep with reproducibility, and live USGS dataset discovery; if the live provider is unavailable, the script reports `provider_unavailable` and does not substitute synthetic data.
+
+Scientific-integrity notices enforced in code and tests: simulation is computational evidence only; solver convergence is not proof of a physical model; downloaded, derived, shared-source or simulated data are not independent experimental confirmation; unknown independence stays unknown; candidate inferences and automatically extracted claims are not established facts; missing parameters/data stay missing. Software project completion and scientific status are reported separately.

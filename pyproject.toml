@@ -20,4 +20,5 @@ py-modules = [
     "phy_evidence", "phy_literature", "phy_knowledge", "phy_inference",
     "phy_models", "phy_workflow_project", "phy_knowledge_graph", "phy_literature_engine",
     "phy_discovery", "phy_workflow", "phy_cli_extra",
+    "phy_unified_tasks", "phy_unified", "phy_unified_runtime", "phy_unified_cli",
 ]

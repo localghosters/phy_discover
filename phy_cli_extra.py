@@ -317,18 +317,39 @@ def run_project_command(args, repo):
 
     store = project_module.ProjectStore(repo)
     if args.action == "projects":
-        rows = store.list_projects(limit=args.limit)
+        from phy_unified import UnifiedStore
+        unified = UnifiedStore(repo)
+        rows = unified.list_projects(limit=args.limit, include_legacy_unmigrated=True)
         if args.json:
             print(json.dumps(_json_safe(rows), indent=2, sort_keys=True, allow_nan=False))
             return 0
         for row in rows:
-            print(f"{row['project_id']} [{row['status']}] {row['field']}: {row['question']}")
+            print(f"{row['project_id']} [{row['status']}] {row['field']}: {row['question']} "
+                  f"(source={row['source_namespace']})")
         if not rows:
             print("No saved research projects.")
         return 0
     if args.action == "project":
         state = store.project_state(args.project_id)
         if state is None:
+            from phy_unified import UnifiedStore
+            from phy_unified_cli import _render_state
+            unified = UnifiedStore(repo)
+            unified.migrate_legacy(backup=False)
+            ust = unified.project_state(args.project_id)
+            if ust is not None:
+                if args.format == "json":
+                    content = json.dumps(_json_safe(ust), indent=2, sort_keys=True, allow_nan=False)
+                else:
+                    content = _render_state(ust)
+                if args.out:
+                    path = Path(args.out)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(content, encoding="utf-8")
+                    print(f"Wrote {path}")
+                else:
+                    print(content)
+                return 0
             print(f"Research project not found: {args.project_id}", file=sys.stderr)
             return 2
         report = state.get("report") or store.build_report(args.project_id)

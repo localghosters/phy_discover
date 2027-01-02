@@ -4005,7 +4005,7 @@ def main():
             return 2
         from phy_aether import main as aether_main
         return aether_main(sys.argv[3:])
-    if len(sys.argv) > 1 and sys.argv[1] in ("knowledge", "research", "datasets", "literature", "graph", "discover", "models", "workflow"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("knowledge", "research", "datasets", "literature", "graph", "discover", "models", "workflow", "project"):
         from phy_research import main as research_main
         return research_main(sys.argv[1:])
     ap = argparse.ArgumentParser(
